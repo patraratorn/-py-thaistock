@@ -1,4 +1,11 @@
-"""Dividend history, upcoming XD dates, and calendar."""
+"""Dividend data via Yahoo Finance.
+
+Note: Full historical dividend data requires scraping SET/Settrade websites
+which have bot protection. This module provides what Yahoo Finance offers
+(dividend rate, yield, ex-dividend date, payout date from events data).
+
+Full dividend history scraping will be added in v0.2.0.
+"""
 
 from __future__ import annotations
 
@@ -7,17 +14,32 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from py_thaistock.core.exceptions import InvalidSymbolError
 from py_thaistock.utils.decorators import cache_result, retry_on_failure
-from py_thaistock.utils.http import safe_get_html
-from py_thaistock.utils.parsers import parse_html, safe_float, table_to_rows
 from py_thaistock.utils.symbols import normalize_symbol
 
 if TYPE_CHECKING:
     from py_thaistock.core.session import Session
 
-SETTRADE_DIVIDEND_URL = "https://www.settrade.com/C05_StockDividend_p1.jsp"
-SET_DIVIDEND_URL = "https://www.set.or.th/th/market/product/stock/quote/{symbol}/dividend"
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
+
+
+def _to_yahoo_symbol(symbol: str) -> str:
+    symbol = normalize_symbol(symbol)
+    if symbol.endswith(".BK"):
+        return symbol
+    return f"{symbol}.BK"
+
+
+def _get_yahoo_crumb(session: Session) -> str | None:
+    try:
+        r = session.http.get("https://query2.finance.yahoo.com/v1/test/getcrumb")
+        if r.status_code == 200 and r.text.strip():
+            crumb = r.text.strip()
+            if not crumb.startswith("{") and len(crumb) < 50:
+                return crumb
+    except Exception:
+        pass
+    return None
 
 
 @retry_on_failure(max_attempts=3)
@@ -27,7 +49,10 @@ def get_dividend_history(
     symbol: str,
     raw: bool = False,
 ) -> pd.DataFrame | list[dict[str, Any]]:
-    """Get dividend payment history for a stock.
+    """Get dividend information from Yahoo Finance.
+
+    Note: Full historical data requires scraping. This endpoint returns
+    current dividend rate, yield, and recent dividend events if available.
 
     Args:
         session: The shared Session instance.
@@ -35,66 +60,90 @@ def get_dividend_history(
         raw: Return raw list of dicts instead of DataFrame.
     """
     symbol = normalize_symbol(symbol)
-    records = _fetch_dividend_table(session, symbol)
+    yahoo_symbol = _to_yahoo_symbol(symbol)
+
+    crumb = _get_yahoo_crumb(session)
+    url = f"{YAHOO_CHART_URL}/{yahoo_symbol}?interval=1d&range=1y&events=div"
+    if crumb:
+        url += f"&crumb={crumb}"
+
+    try:
+        response = session.http.get(url)
+        data = response.json()
+    except Exception:
+        data = {}
+
+    chart = data.get("chart", {})
+    results = chart.get("result", [])
+
+    records: list[dict[str, Any]] = []
+
+    if results:
+        meta = results[0].get("meta", {})
+        # Dividend events if available
+        events = results[0].get("events", {}).get("dividends", {})
+
+        for event_id, event in events.items():
+            ts = event.get("date", 0)
+            date_str = datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else None
+
+            records.append(
+                {
+                    "symbol": symbol,
+                    "date": date_str,
+                    "amount": event.get("amount"),
+                    "dividend_type": "cash",
+                }
+            )
+
+        # If no events, add summary from meta
+        if not records:
+            div_rate = meta.get("dividendRate")
+            div_yield = meta.get("dividendYield")
+            if div_rate or div_yield:
+                records.append(
+                    {
+                        "symbol": symbol,
+                        "date": None,
+                        "amount": div_rate,
+                        "yield": div_yield,
+                        "dividend_type": "annual_summary",
+                    }
+                )
 
     if raw:
         return records
 
     if not records:
         return pd.DataFrame(
-            columns=["symbol", "xd_date", "payment_date", "dividend_per_share",
-                     "dividend_type", "operation_period"]
+            columns=["symbol", "date", "amount", "dividend_type"]
         )
 
     df = pd.DataFrame(records)
-    df["xd_date"] = pd.to_datetime(df["xd_date"], errors="coerce")
-    df["payment_date"] = pd.to_datetime(df["payment_date"], errors="coerce")
+    if "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
     return df
 
 
 @retry_on_failure(max_attempts=3)
-@cache_result(ttl=1800)  # 30 min
+@cache_result(ttl=1800)
 def get_upcoming_dividends(
     session: Session,
     raw: bool = False,
 ) -> pd.DataFrame | list[dict[str, Any]]:
-    """Get upcoming XD dates across the market.
+    """Get upcoming dividend events (coming in v0.2.0).
+
+    Currently returns an empty DataFrame. Full support requires
+    SET/Settrade scraping.
 
     Args:
         session: The shared Session instance.
         raw: Return raw list of dicts instead of DataFrame.
     """
-    records: list[dict[str, Any]] = []
-
-    try:
-        html = safe_get_html(session.http, "https://www.set.or.th/th/market/info/dividend")
-        soup = parse_html(html)
-        table = soup.find("table")
-        if table:
-            rows = table_to_rows(table)
-            for row in rows[1:]:
-                if len(row) >= 5:
-                    records.append(
-                        {
-                            "symbol": row[0],
-                            "xd_date": row[1],
-                            "payment_date": row[2] if len(row) > 2 else None,
-                            "dividend_per_share": safe_float(row[3]) if len(row) > 3 else None,
-                            "dividend_type": row[4] if len(row) > 4 else None,
-                        }
-                    )
-    except Exception:
-        pass
-
+    # TODO: Implement SET dividend calendar scraping
     if raw:
-        return records
-
-    if not records:
-        return pd.DataFrame()
-
-    df = pd.DataFrame(records)
-    df["xd_date"] = pd.to_datetime(df["xd_date"], errors="coerce")
-    return df
+        return []
+    return pd.DataFrame()
 
 
 @retry_on_failure(max_attempts=3)
@@ -104,83 +153,17 @@ def get_dividend_calendar(
     year: int | None = None,
     raw: bool = False,
 ) -> pd.DataFrame | list[dict[str, Any]]:
-    """Get full dividend calendar for a year.
+    """Get dividend calendar (coming in v0.2.0).
+
+    Currently returns an empty DataFrame. Full support requires
+    SET/Settrade scraping.
 
     Args:
         session: The shared Session instance.
         year: Calendar year (defaults to current).
         raw: Return raw list of dicts instead of DataFrame.
     """
-    if year is None:
-        year = datetime.now().year
-
-    all_records: list[dict[str, Any]] = []
-
-    try:
-        url = f"https://www.set.or.th/th/market/info/dividend?year={year}"
-        html = safe_get_html(session.http, url)
-        soup = parse_html(html)
-        table = soup.find("table")
-        if table:
-            rows = table_to_rows(table)
-            for row in rows[1:]:
-                if len(row) >= 6:
-                    all_records.append(
-                        {
-                            "symbol": row[0] if len(row) > 0 else None,
-                            "name": row[1] if len(row) > 1 else None,
-                            "xd_date": row[2] if len(row) > 2 else None,
-                            "payment_date": row[3] if len(row) > 3 else None,
-                            "dividend_per_share": safe_float(row[4]) if len(row) > 4 else None,
-                            "dividend_type": row[5] if len(row) > 5 else None,
-                        }
-                    )
-    except Exception:
-        pass
-
+    # TODO: Implement SET dividend calendar scraping
     if raw:
-        return all_records
-
-    if not all_records:
-        return pd.DataFrame()
-
-    df = pd.DataFrame(all_records)
-    return df
-
-
-def _fetch_dividend_table(
-    session: Session, symbol: str
-) -> list[dict[str, Any]]:
-    """Internal: fetch dividend data from Settrade or SET."""
-    records: list[dict[str, Any]] = []
-
-    # Try Settrade first
-    try:
-        url = f"{SETTRADE_DIVIDEND_URL}?txtSymbol={symbol}"
-        html = safe_get_html(session.http, url)
-        soup = parse_html(html)
-
-        if "ไม่พบหลักทรัพย์" in html:
-            raise InvalidSymbolError(f"Symbol not found: {symbol}", symbol=symbol)
-
-        table = soup.find("table")
-        if table:
-            rows = table_to_rows(table)
-            for row in rows[1:]:
-                if len(row) >= 4:
-                    records.append(
-                        {
-                            "symbol": symbol,
-                            "xd_date": row[0] if len(row) > 0 else None,
-                            "payment_date": row[1] if len(row) > 1 else None,
-                            "dividend_per_share": safe_float(row[2]) if len(row) > 2 else None,
-                            "dividend_type": row[3] if len(row) > 3 else None,
-                            "operation_period": row[4] if len(row) > 4 else None,
-                        }
-                    )
-    except InvalidSymbolError:
-        raise
-    except Exception:
-        pass
-
-    return records
+        return []
+    return pd.DataFrame()

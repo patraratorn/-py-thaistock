@@ -1,4 +1,4 @@
-"""SET Index data — current values for major indices."""
+"""SET Index data via Yahoo Finance API."""
 
 from __future__ import annotations
 
@@ -8,33 +8,42 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from py_thaistock.utils.decorators import cache_result, retry_on_failure
-from py_thaistock.utils.http import safe_get_html, safe_get_json
-from py_thaistock.utils.parsers import parse_html
 
 if TYPE_CHECKING:
     from py_thaistock.core.session import Session
 
-# SET market index API
-SET_INDEX_URL = "https://www.set.or.th/api/set/marketIndex"
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 
-# Index name mapping (our IDs to SET internal names)
-INDEX_MAP: dict[str, str] = {
-    "SET": "SET Index",
-    "SET50": "SET50 Index",
-    "SET100": "SET100 Index",
-    "mai": "mai Index",
-    "sSET": "sSET Index",
+# SET indices on Yahoo Finance
+INDEX_YAHOO_MAP: dict[str, str] = {
+    "SET": "^SET.BK",
+    "SET50": "SET50.BK",
+    "SET100": "SET100.BK",
+    "mai": "MAI.BK",
+    "sSET": "SSET.BK",
 }
 
 
+def _get_yahoo_crumb(session: Session) -> str | None:
+    try:
+        r = session.http.get("https://query2.finance.yahoo.com/v1/test/getcrumb")
+        if r.status_code == 200 and r.text.strip():
+            crumb = r.text.strip()
+            if not crumb.startswith("{") and len(crumb) < 50:
+                return crumb
+    except Exception:
+        pass
+    return None
+
+
 @retry_on_failure(max_attempts=3)
-@cache_result(ttl=30)  # 30s cache — indices update frequently during trading
+@cache_result(ttl=30)
 def get_index(
     session: Session,
     name: str = "SET",
     raw: bool = False,
 ) -> pd.DataFrame | dict[str, Any]:
-    """Get current data for a single SET index.
+    """Get current data for a single SET index via Yahoo Finance.
 
     Args:
         session: The shared Session instance.
@@ -42,27 +51,40 @@ def get_index(
               ``"mai"``, or ``"sSET"``.
         raw: Return raw dict instead of DataFrame.
     """
-    indices_data = _fetch_indices(session)
-    key = INDEX_MAP.get(name.upper(), name)
+    yahoo_symbol = INDEX_YAHOO_MAP.get(name.upper(), name)
+    crumb = _get_yahoo_crumb(session)
 
-    found = None
-    for idx in indices_data:
-        if idx.get("name", "").upper() == key.upper() or idx.get("name", "").startswith(key):
-            found = idx
-            break
+    url = f"{YAHOO_CHART_URL}/{yahoo_symbol}?interval=1d&range=5d"
+    if crumb:
+        url += f"&crumb={crumb}"
 
-    if found is None:
-        found = {
-            "name": key,
-            "last": None,
-            "change": None,
-            "percent_change": None,
-            "high": None,
-            "low": None,
-            "volume": None,
-            "value": None,
-            "timestamp": datetime.now().isoformat(),
-        }
+    try:
+        response = session.http.get(url)
+        data = response.json()
+    except Exception:
+        data = {}
+
+    chart = data.get("chart", {})
+    results = chart.get("result", [])
+
+    meta = results[0].get("meta", {}) if results else {}
+
+    found: dict[str, Any] = {
+        "name": name,
+        "last": meta.get("regularMarketPrice"),
+        "change": _safe_diff(
+            meta.get("regularMarketPrice"), meta.get("chartPreviousClose")
+        ),
+        "percent_change": _safe_pct(
+            meta.get("regularMarketPrice"), meta.get("chartPreviousClose")
+        ),
+        "high": meta.get("regularMarketDayHigh"),
+        "low": meta.get("regularMarketDayLow"),
+        "previous_close": meta.get("chartPreviousClose"),
+        "fifty_two_week_high": meta.get("fiftyTwoWeekHigh"),
+        "fifty_two_week_low": meta.get("fiftyTwoWeekLow"),
+        "timestamp": datetime.now().isoformat(),
+    }
 
     if raw:
         return found
@@ -82,80 +104,34 @@ def get_indices(
         session: The shared Session instance.
         raw: Return raw list of dicts instead of DataFrame.
     """
-    data = _fetch_indices(session)
+    results = []
+    for name in INDEX_YAHOO_MAP:
+        try:
+            idx = get_index(session, name=name, raw=True)
+            if isinstance(idx, dict):
+                results.append(idx)
+        except Exception:
+            pass
 
     if raw:
-        return data
+        return results
 
-    if not data:
+    if not results:
         return pd.DataFrame()
 
-    df = pd.DataFrame(data)
+    df = pd.DataFrame(results)
     if "name" in df.columns:
         df = df.set_index("name")
     return df
 
 
-def _fetch_indices(session: Session) -> list[dict[str, Any]]:
-    """Internal: fetch and parse index data from SET."""
-    try:
-        # Try JSON API first
-        resp = safe_get_json(session.http, SET_INDEX_URL)
-        items = resp if isinstance(resp, list) else resp.get("data", resp.get("index", []))
-        if isinstance(items, dict):
-            items = list(items.values())
-        results: list[dict[str, Any]] = []
-        for item in items:
-            results.append(
-                {
-                    "name": item.get("name", item.get("indexName", "")),
-                    "last": item.get("last", item.get("lastPrice", None)),
-                    "change": item.get("change", item.get("changeValue", None)),
-                    "percent_change": item.get("percentChange", item.get("pctChange", None)),
-                    "high": item.get("high", None),
-                    "low": item.get("low", None),
-                    "volume": item.get("volume", None),
-                    "value": item.get("value", None),
-                    "timestamp": datetime.now().isoformat(),
-                }
-            )
-        return results
-    except Exception:
-        pass
-
-    # Fallback: scrape HTML (traditional SET index page)
-    try:
-        html = safe_get_html(session.http, "https://www.set.or.th/th/market/index")
-        soup = parse_html(html)
-        # Look for index data in the page
-        table = soup.find("table")
-        if table:
-            rows = table.find_all("tr")
-            results = []
-            for row in rows[1:]:  # skip header
-                cells = row.find_all("td")
-                if len(cells) >= 5:
-                    results.append(
-                        {
-                            "name": cells[0].get_text(strip=True),
-                            "last": _parse_float(cells[1].get_text(strip=True)),
-                            "change": _parse_float(cells[2].get_text(strip=True)),
-                            "percent_change": _parse_float(cells[3].get_text(strip=True)),
-                            "high": _parse_float(cells[4].get_text(strip=True)) if len(cells) > 4 else None,
-                            "low": _parse_float(cells[5].get_text(strip=True)) if len(cells) > 5 else None,
-                            "timestamp": datetime.now().isoformat(),
-                        }
-                    )
-            return results
-    except Exception:
-        pass
-
-    return []
-
-
-def _parse_float(raw: str) -> float | None:
-    """Parse a string to float, handling Thai formatting."""
-    try:
-        return float(raw.replace(",", ""))
-    except (ValueError, TypeError):
+def _safe_diff(current: float | None, previous: float | None) -> float | None:
+    if current is None or previous is None:
         return None
+    return round(current - previous, 2)
+
+
+def _safe_pct(current: float | None, previous: float | None) -> float | None:
+    if current is None or previous is None or previous == 0:
+        return None
+    return round(((current - previous) / previous) * 100, 2)

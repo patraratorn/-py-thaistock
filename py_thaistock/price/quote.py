@@ -1,32 +1,57 @@
-"""Real-time (delayed) stock quotes from Settrade."""
+"""Real-time (delayed) stock quotes via Yahoo Finance API."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import pandas as pd
 
 from py_thaistock.core.exceptions import InvalidSymbolError
 from py_thaistock.utils.decorators import cache_result, retry_on_failure
-from py_thaistock.utils.http import safe_get_html
-from py_thaistock.utils.parsers import clean_number, parse_html, safe_float, safe_int
 from py_thaistock.utils.symbols import normalize_symbol, normalize_symbols
 
 if TYPE_CHECKING:
     from py_thaistock.core.session import Session
 
-SETTRADE_QUOTE_URL = "https://www.settrade.com/C04_StockQuote_p1.jsp"
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
+
+
+def _to_yahoo_symbol(symbol: str) -> str:
+    """Convert a Thai stock symbol to Yahoo Finance format.
+
+    PTT → PTT.BK, PTT-F → PTT-F.BK
+    """
+    symbol = normalize_symbol(symbol)
+    if symbol.endswith(".BK"):
+        return symbol
+    return f"{symbol}.BK"
+
+
+def _get_yahoo_crumb(session: Session) -> str | None:
+    """Get a Yahoo Finance crumb (sometimes needed)."""
+    try:
+        r = session.http.get("https://query2.finance.yahoo.com/v1/test/getcrumb")
+        if r.status_code == 200 and r.text.strip():
+            crumb = r.text.strip()
+            if not crumb.startswith("{") and len(crumb) < 50:
+                return crumb
+    except Exception:
+        pass
+    return None
 
 
 @retry_on_failure(max_attempts=3)
-@cache_result(ttl=30)  # 30s — delayed quotes update every 15-30s
+@cache_result(ttl=30)  # 30s cache — quotes update frequently
 def get_quote(
     session: Session,
     symbol: str,
     raw: bool = False,
 ) -> pd.DataFrame | dict[str, Any]:
-    """Get a real-time (15-min delayed) quote for a single stock.
+    """Get a real-time (delayed) quote for a single stock.
+
+    Uses Yahoo Finance with ``.BK`` suffix for Thai stocks.
 
     Args:
         session: The shared Session instance.
@@ -34,11 +59,11 @@ def get_quote(
         raw: Return raw dict instead of DataFrame.
 
     Returns:
-        DataFrame with columns: symbol, last, bid, offer, open, high, low,
-        volume, value, change, percent_change, time.
+        DataFrame with columns: symbol, last, open, high, low,
+        volume, change, percent_change, previous_close, currency, time.
     """
     symbol = normalize_symbol(symbol)
-    result = _fetch_settrade_quote(session, symbol)
+    result = _fetch_yahoo_quote(session, symbol)
 
     if raw:
         return result
@@ -59,7 +84,7 @@ def get_quotes(
         raw: Return raw list of dicts instead of DataFrame.
     """
     symbols = normalize_symbols(symbols)
-    results = [_fetch_settrade_quote(session, s) for s in symbols]
+    results = [_fetch_yahoo_quote(session, s) for s in symbols]
 
     if raw:
         return results
@@ -73,111 +98,77 @@ def get_quotes(
     return df
 
 
-def _fetch_settrade_quote(session: Session, symbol: str) -> dict[str, Any]:
-    """Internal: fetch and parse a quote from Settrade."""
-    url = f"{SETTRADE_QUOTE_URL}?txtSymbol={symbol}"
+def _fetch_yahoo_quote(session: Session, symbol: str) -> dict[str, Any]:
+    """Internal: fetch quote from Yahoo Finance."""
+    yahoo_symbol = _to_yahoo_symbol(symbol)
+    crumb = _get_yahoo_crumb(session)
+
+    url = f"{YAHOO_CHART_URL}/{yahoo_symbol}?interval=1d&range=5d"
+    if crumb:
+        url += f"&crumb={crumb}"
 
     try:
-        html = safe_get_html(session.http, url)
-    except Exception as e:
+        response = session.http.get(url)
+        if response.status_code != 200:
+            raise InvalidSymbolError(
+                f"Yahoo Finance returned {response.status_code} for {symbol}",
+                symbol=symbol,
+            )
+        data = response.json()
+    except httpx.RequestError as e:
         raise InvalidSymbolError(
             f"Failed to fetch quote for {symbol}: {e}", symbol=symbol
         ) from e
 
-    soup = parse_html(html)
+    chart = data.get("chart", {})
+    results = chart.get("result", [])
 
-    # Check for invalid symbol
-    if "ไม่พบหลักทรัพย์" in html or "not found" in html.lower():
+    if not results:
+        raise InvalidSymbolError(
+            f"Symbol not found on Yahoo Finance: {symbol} (tried {yahoo_symbol})",
+            symbol=symbol,
+        )
+
+    meta = results[0].get("meta", {})
+
+    # Detect invalid symbol
+    if meta.get("invalid") is True:
         raise InvalidSymbolError(
             f"Symbol not found: {symbol}", symbol=symbol
         )
 
     result: dict[str, Any] = {
         "symbol": symbol,
-        "last": None,
-        "bid": None,
-        "offer": None,
-        "open": None,
-        "high": None,
-        "low": None,
-        "volume": None,
-        "value": None,
-        "change": None,
-        "percent_change": None,
+        "last": meta.get("regularMarketPrice"),
+        "open": meta.get("regularMarketOpen"),
+        "high": meta.get("regularMarketDayHigh"),
+        "low": meta.get("regularMarketDayLow"),
+        "volume": meta.get("regularMarketVolume"),
+        "previous_close": meta.get("chartPreviousClose"),
+        "change": _safe_diff(meta.get("regularMarketPrice"), meta.get("chartPreviousClose")),
+        "percent_change": _safe_pct_change(
+            meta.get("regularMarketPrice"), meta.get("chartPreviousClose")
+        ),
+        "currency": meta.get("currency"),
+        "exchange": meta.get("exchangeName"),
+        "market_cap": meta.get("marketCap"),
+        "fifty_two_week_high": meta.get("fiftyTwoWeekHigh"),
+        "fifty_two_week_low": meta.get("fiftyTwoWeekLow"),
         "time": datetime.now().isoformat(),
     }
 
-    # Parse key-value pairs from Settrade page
-    # Settrade uses specific CSS classes for price data
-    try:
-        # Last price
-        last_el = soup.select_one(".value.txtPrice, #MainContent_lblPrice, .price-value")
-        if last_el:
-            result["last"] = safe_float(last_el.get_text(strip=True))
-
-        # Bid / Offer
-        bid_el = soup.select_one("#MainContent_lblBid, .bid-value")
-        if bid_el:
-            result["bid"] = safe_float(bid_el.get_text(strip=True))
-
-        offer_el = soup.select_one("#MainContent_lblOffer, .offer-value")
-        if offer_el:
-            result["offer"] = safe_float(offer_el.get_text(strip=True))
-
-        # Open / High / Low
-        open_el = soup.select_one("#MainContent_lblOpen, .open-value")
-        if open_el:
-            result["open"] = safe_float(open_el.get_text(strip=True))
-
-        high_el = soup.select_one("#MainContent_lblHigh, .high-value")
-        if high_el:
-            result["high"] = safe_float(high_el.get_text(strip=True))
-
-        low_el = soup.select_one("#MainContent_lblLow, .low-value")
-        if low_el:
-            result["low"] = safe_float(low_el.get_text(strip=True))
-
-        # Volume
-        vol_el = soup.select_one("#MainContent_lblVolume, .volume-value")
-        if vol_el:
-            result["volume"] = safe_int(vol_el.get_text(strip=True))
-
-        # Change
-        chg_el = soup.select_one("#MainContent_lblChange, .change-value")
-        if chg_el:
-            result["change"] = safe_float(chg_el.get_text(strip=True))
-
-        # Percent change
-        pct_el = soup.select_one("#MainContent_lblPercentChange, .percent-change")
-        if pct_el:
-            pct_text = pct_el.get_text(strip=True).replace("%", "")
-            result["percent_change"] = safe_float(pct_text)
-
-    except Exception:
-        # Fallback: try to find any table with price data
-        table = soup.find("table")
-        if table:
-            rows = table.find_all("tr")
-            for row in rows:
-                cells = row.find_all("td")
-                if len(cells) == 2:
-                    key = cells[0].get_text(strip=True).lower()
-                    val = cells[1].get_text(strip=True)
-                    if "ล่าสุด" in key or "last" in key:
-                        result["last"] = safe_float(val)
-                    elif "เสนอซื้อ" in key or "bid" in key:
-                        result["bid"] = safe_float(val)
-                    elif "เสนอขาย" in key or "offer" in key:
-                        result["offer"] = safe_float(val)
-                    elif "เปิด" in key or "open" in key:
-                        result["open"] = safe_float(val)
-                    elif "สูงสุด" in key or "high" in key:
-                        result["high"] = safe_float(val)
-                    elif "ต่ำสุด" in key or "low" in key:
-                        result["low"] = safe_float(val)
-                    elif "ปริมาณ" in key or "volume" in key:
-                        result["volume"] = safe_int(val)
-                    elif "เปลี่ยนแปลง" in key or "change" in key:
-                        result["change"] = safe_float(val)
-
     return result
+
+
+def _safe_diff(current: float | None, previous: float | None) -> float | None:
+    """Calculate absolute change."""
+    if current is None or previous is None:
+        return None
+    return round(current - previous, 2)
+
+
+def _safe_pct_change(current: float | None, previous: float | None) -> float | None:
+    """Calculate percent change."""
+    if current is None or previous is None or previous == 0:
+        return None
+    return round(((current - previous) / previous) * 100, 2)
