@@ -84,7 +84,13 @@ def get_quotes(
         raw: Return raw list of dicts instead of DataFrame.
     """
     symbols = normalize_symbols(symbols)
-    results = [_fetch_yahoo_quote(session, s) for s in symbols]
+    results = []
+    for s in symbols:
+        try:
+            results.append(_fetch_yahoo_quote(session, s))
+        except Exception:
+            # One failed symbol doesn't kill the batch
+            results.append({"symbol": s, "error": "Failed to fetch", "last": None})
 
     if raw:
         return results
