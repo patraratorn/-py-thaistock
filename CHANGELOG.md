@@ -1,57 +1,52 @@
 # Changelog
 
-All notable changes to py-thaistock will be documented in this file.
+## [1.0.0] — 2026-07-23
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+### Production Release
 
----
+After 10 iterations of development and real-world testing, py-thaistock v1.0.0 is ready.
 
-## [0.1.0] — 2024-07-23
+**Core Engine:**
+- Price data via Yahoo Finance (real-time, historical OHLCV)
+- Market data via TradingView (2,253+ securities)
+- SET indices (SET, SET50, SET100, mai, sSET)
 
-### Added
+**Analysis Engine:**
+- Technical: RSI, MACD, Moving Averages, Bollinger Bands, Support/Resistance
+- Fundamental: PE, PBV, Dividend Yield scoring vs sector benchmarks
+- Consensus: BUY / SELL / HOLD with price targets and stop loss
 
-#### Core
-- `ThaistockClient` — main entry point with lazy-loaded sub-modules
-- `Session` — shared HTTP client and cache manager
-- Custom exception hierarchy (`ThaistockError`, `ConnectionError`, etc.)
-- Persistent SQLite-based caching via `diskcache` with per-data-type TTLs
-- Automatic retry with exponential backoff via `tenacity`
-- Symbol normalization utilities (case-insensitive)
+**Trust Layer:**
+- Cross-source validation (Yahoo Finance + TradingView)
+- Trust scoring: high / medium / low / conflict
+- Source provenance for every data point
 
-#### Price Module
-- `client.price.quote()` — real-time (delayed) quotes from Settrade
-- `client.price.quotes()` — batch quotes for multiple symbols
-- `client.price.history()` — historical OHLCV with daily/weekly/monthly aggregation
+**User Interfaces:**
+- Python API: `client.analyze("PTT")`
+- CLI: `thaistock analyze PTT`
+- MCP Server: 10 tools for AI agents (Claude, Cursor, Copilot)
+- LINE Bot: Natural language Thai queries
+- Thai Language API: `c.ราคา.สรุป("PTT")`
 
-#### Market Module
-- `client.market.listings()` — all SET/mai listed securities
-- `client.market.index()` / `.indices()` — SET, SET50, SET100, mai, sSET
-- `client.market.sectors()` — industry sector performance
-- `client.market.foreign_flow()` — daily foreign investor flow
+**Infrastructure:**
+- Smart caching with market-hours awareness
+- SET trading calendar with Thai holidays
+- Automatic retry with exponential backoff
+- Symbol registry with mai stock awareness
+- Graceful error messages with actionable suggestions
 
-#### Fundamental Module
-- `client.fundamental.profile()` — company profile and key statistics
-- `client.fundamental.income_statement()` — income statement (quarterly/annual)
-- `client.fundamental.balance_sheet()` — balance sheet (quarterly/annual)
-- `client.fundamental.cash_flow()` — cash flow statement (quarterly/annual)
-- `client.fundamental.ratios()` — key financial ratios
-
-#### Dividend Module
-- `client.dividend.history()` — dividend payment history
-- `client.dividend.upcoming()` — upcoming XD dates
-- `client.dividend.calendar()` — annual dividend calendar
-
-#### Corporate Module
-- `client.corporate.major_shareholders()` — top major shareholders
-- `client.corporate.insider_trades()` — insider trading reports
-
-### Infrastructure
+**Quality:**
+- 41 tests, all passing
+- CI/CD on 3 OS × 3 Python versions
+- Bilingual documentation (English + Thai)
 - MIT License
-- CI/CD with GitHub Actions (lint + type-check + test on 3 OS × 3 Python versions)
-- Code quality: Ruff, MyPy, pytest
-- Bilingual README (English + Thai)
 
 ---
 
-[0.1.0]: https://github.com/pythaistock/py-thaistock/releases/tag/v0.1.0
+## [0.5.0] — MCP Server
+## [0.4.0] — CLI Tool
+## [0.3.0] — Cross-source Validation
+## [0.2.0] — Better Errors & mai Awareness
+## [0.1.0] — Initial Release
+
+[1.0.0]: https://github.com/pythaistock/py-thaistock/releases/tag/v1.0.0
