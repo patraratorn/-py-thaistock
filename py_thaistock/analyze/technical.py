@@ -138,11 +138,11 @@ def analyze_technical(session: Session, symbol: str) -> TechnicalResult:
 
     # MA trend signal
     if result.ma_20 and result.ma_50 and result.ma_200:
-        if result.ma_5 and result.ma_5 > result.ma_20 > result.ma_50:
+        if result.ma_5 is not None and result.ma_5 > result.ma_20 > result.ma_50:
             result.ma_signal = "bullish"
             signals.append("MA aligned bullish (MA5 > MA20 > MA50)")
             score += 10
-        elif result.ma_5 and result.ma_5 < result.ma_20 < result.ma_50:
+        elif result.ma_5 is not None and result.ma_5 < result.ma_20 < result.ma_50:
             result.ma_signal = "bearish"
             signals.append("MA aligned bearish (MA5 < MA20 < MA50)")
             score -= 10
@@ -173,8 +173,8 @@ def analyze_technical(session: Session, symbol: str) -> TechnicalResult:
             result.bb_position = "middle"
 
     # ── Support / Resistance ────────────────────────────
-    result.support_levels = _find_support(close)
-    result.resistance_levels = _find_resistance(close)
+    result.support_levels = _find_support(close, current_price=price)
+    result.resistance_levels = _find_resistance(close, current_price=price)
 
     # ── Volume Analysis ─────────────────────────────────
     if "volume" in df.columns:
@@ -275,37 +275,45 @@ def _calc_bollinger(series: pd.Series, period: int = 20, std: int = 2):
     return round(float(upper), 2), round(float(sma), 2), round(float(lower), 2)
 
 
-def _find_support(series: pd.Series, n_levels: int = 3) -> list[float]:
-    """Find support levels from recent lows."""
+def _find_support(series: pd.Series, n_levels: int = 3, current_price: float | None = None) -> list[float]:
+    """Find support levels (must be below current price)."""
     if len(series) < 20:
         return []
-    lows = series.iloc[-60:].nsmallest(10).tolist()
-    # Cluster nearby levels
+    lows = series.iloc[-60:].nsmallest(15).tolist()
     levels = sorted(set(round(x, 2) for x in lows))
+    if current_price:
+        levels = [l for l in levels if l < current_price]
     return levels[:n_levels]
 
 
-def _find_resistance(series: pd.Series, n_levels: int = 3) -> list[float]:
-    """Find resistance levels from recent highs."""
+def _find_resistance(series: pd.Series, n_levels: int = 3, current_price: float | None = None) -> list[float]:
+    """Find resistance levels (must be above current price)."""
     if len(series) < 20:
         return []
-    highs = series.iloc[-60:].nlargest(10).tolist()
+    highs = series.iloc[-60:].nlargest(15).tolist()
     levels = sorted(set(round(x, 2) for x in highs), reverse=True)
+    if current_price:
+        levels = [l for l in levels if l > current_price]
     return levels[:n_levels]
 
 
 def _detect_trend(series: pd.Series) -> str:
-    """Detect trend direction using linear regression slope over last 20 bars."""
+    """Detect trend direction using linear regression slope as percentage."""
     if len(series) < 20:
         return "insufficient_data"
 
     recent = series.iloc[-20:]
     x = range(len(recent))
     slope = _linear_slope(x, recent.tolist())
+    avg_price = recent.mean()
+    if avg_price > 0:
+        pct_slope = (slope / avg_price) * 100  # % change per day
+    else:
+        pct_slope = 0
 
-    if slope > 0.05:
+    if pct_slope > 0.1:  # 0.1% per day ≈ uptrend
         return "uptrend"
-    elif slope < -0.05:
+    elif pct_slope < -0.1:
         return "downtrend"
     return "sideways"
 

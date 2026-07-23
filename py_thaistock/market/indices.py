@@ -20,7 +20,7 @@ INDEX_YAHOO_MAP: dict[str, str] = {
     "SET50": "SET50.BK",
     "SET100": "SET100.BK",
     "mai": "MAI.BK",
-    "sSET": "SSET.BK",
+    "sSET": "^SSET.BK",
 }
 
 

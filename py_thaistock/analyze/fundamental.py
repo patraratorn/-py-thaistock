@@ -175,7 +175,12 @@ def analyze_fundamental(session: Session, symbol: str) -> FundamentalResult:
     total_score += result.risk_score
 
     # ── Final Score (weighted) ──────────────────────────
-    result.score = result.valuation_score  # valuation most important
+    # Weight: 50% valuation + 25% dividend + 25% risk
+    result.score = int(
+        result.valuation_score * 0.5
+        + result.dividend_score * 0.25
+        + result.risk_score * 0.25
+    )
     result.details = details
 
     # Summary

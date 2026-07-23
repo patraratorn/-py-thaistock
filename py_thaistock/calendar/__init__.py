@@ -180,6 +180,16 @@ def _get_holidays(year: int) -> set[date]:
         except ValueError:
             pass
 
+    # Substitution holidays: if a holiday falls on Sat/Sun, Monday is also a holiday
+    extras: set[date] = set()
+    for h in list(holidays):
+        wd = h.weekday()
+        if wd == 5:  # Saturday → Monday
+            extras.add(h + __import__("datetime").timedelta(days=2))
+        elif wd == 6:  # Sunday → Monday
+            extras.add(h + __import__("datetime").timedelta(days=1))
+    holidays.update(extras)
+
     # Makha Bucha, Visakha Bucha, Asahna Bucha (lunar — approximate)
     lunar_approx = {
         2024: [(2, 24), (5, 22), (7, 20)],
