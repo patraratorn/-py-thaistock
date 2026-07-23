@@ -55,6 +55,9 @@ dev = [
     "pre-commit>=3.0",
 ]
 
+[project.scripts]
+thaistock = "py_thaistock.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/pythaistock/py-thaistock"
 "Bug Tracker" = "https://github.com/pythaistock/py-thaistock/issues"
