@@ -7,7 +7,7 @@ from py_thaistock import ThaistockClient, __version__
 
 def test_version() -> None:
     """Version is defined."""
-    assert __version__.startswith("0.")
+    assert len(__version__.split(".")) == 3, f"Invalid semver: {__version__}"
 
 
 def test_client_creation() -> None:
