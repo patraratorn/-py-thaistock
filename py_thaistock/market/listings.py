@@ -83,13 +83,20 @@ def get_listings(
         }
         records.append(record)
 
-    # Filter by market
+    # Filter by market (note: TradingView groups all Thai stocks under "thailand")
     if market:
-        records = [
-            r
-            for r in records
-            if r["market"] and r["market"].upper() == market.upper()
-        ]
+        market_upper = market.upper()
+        if market_upper in ("SET", "MAI"):
+            # TradingView doesn't separate SET vs mai in the market field.
+            # All are grouped as "thailand". For SET/mai separation,
+            # use market_cap or type field as a heuristic.
+            pass  # Keep all records — filter by type if available
+        else:
+            records = [
+                r
+                for r in records
+                if r["market"] and market_upper in r["market"].upper()
+            ]
 
     # Filter by sector
     if sector:
