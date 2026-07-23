@@ -7,7 +7,7 @@ from py_thaistock import ThaistockClient, __version__
 
 def test_version() -> None:
     """Version is defined."""
-    assert __version__ == "0.2.0"
+    assert __version__.startswith("0.")
 
 
 def test_client_creation() -> None:

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from py_thaistock.market import Market
     from py_thaistock.price import Price
     from py_thaistock.screener import Screener
+    from py_thaistock.validate import Validator
 
 
 class ThaistockClient:
@@ -81,6 +82,7 @@ class ThaistockClient:
         self._analyze: Analyze | None = None
         self._calendar: Calendar | None = None
         self._screener: Screener | None = None
+        self._validate: Validator | None = None
 
     # -- Sub-module accessors (lazy-loaded) ---------------------------------
 
@@ -163,6 +165,36 @@ class ThaistockClient:
 
             self._analyze = Analyze(self._session)
         return self._analyze
+
+    @property
+    def validate(self) -> Validator:
+        """Cross-source data validation and trust scoring.
+
+        Usage::
+
+            report = client.validate.verify_price("PTT")
+            print(report.trust_level)  # "high", "medium", "low", "conflict"
+        """
+        if self._validate is None:
+            from py_thaistock.validate import Validator
+
+            self._validate = Validator(self._session)
+        return self._validate
+
+    def compare(self, *symbols: str) -> str:
+        """Compare multiple stocks side-by-side.
+
+        Usage::
+
+            print(client.compare("PTT", "SCC", "KBANK"))
+
+        Returns:
+            Formatted comparison string.
+        """
+        from py_thaistock.compare import compare as _compare
+
+        result = _compare(self._session, list(symbols))
+        return result.display
 
     # -- Utility methods ---------------------------------------------------
 
