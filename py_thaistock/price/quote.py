@@ -109,25 +109,29 @@ def _fetch_yahoo_quote(session: Session, symbol: str) -> dict[str, Any]:
 
     try:
         response = session.http.get(url)
+        if response.status_code == 404:
+            msg = _build_not_found_message(symbol)
+            raise InvalidSymbolError(msg, symbol=symbol)
         if response.status_code != 200:
             raise InvalidSymbolError(
-                f"Yahoo Finance returned {response.status_code} for {symbol}",
+                f"Yahoo Finance returned HTTP {response.status_code} for {symbol}. "
+                f"The symbol may be temporarily unavailable.",
                 symbol=symbol,
             )
         data = response.json()
+    except InvalidSymbolError:
+        raise
     except httpx.RequestError as e:
         raise InvalidSymbolError(
-            f"Failed to fetch quote for {symbol}: {e}", symbol=symbol
+            f"Network error fetching {symbol}: {e}", symbol=symbol
         ) from e
 
     chart = data.get("chart", {})
     results = chart.get("result", [])
 
-    if not results:
-        raise InvalidSymbolError(
-            f"Symbol not found on Yahoo Finance: {symbol} (tried {yahoo_symbol})",
-            symbol=symbol,
-        )
+    if not results or not results[0].get("meta"):
+        msg = _build_not_found_message(symbol)
+        raise InvalidSymbolError(msg, symbol=symbol)
 
     meta = results[0].get("meta", {})
 
@@ -172,3 +176,31 @@ def _safe_pct_change(current: float | None, previous: float | None) -> float | N
     if current is None or previous is None or previous == 0:
         return None
     return round(((current - previous) / previous) * 100, 2)
+
+
+def _build_not_found_message(symbol: str) -> str:
+    """Build a helpful error message for a symbol that wasn't found."""
+    from py_thaistock.utils.symbols import get_symbol_info, is_mai_stock
+
+    info = get_symbol_info(symbol)
+    parts = [f"Symbol not found: {symbol}"]
+
+    if info:
+        parts.append(f"  Info: {info}")
+    elif is_mai_stock(symbol):
+        parts.append(
+            f"  Note: {symbol} is a mai-listed stock. "
+            "mai stocks have limited coverage on Yahoo Finance. "
+            "Consider checking SET's website directly."
+        )
+    else:
+        # Try common suggestions
+        if "-F" in symbol:
+            parts.append("  Note: -F suffix = preferred share (หุ้นบุริมสิทธิ). Try the base symbol.")
+        elif "-R" in symbol:
+            parts.append("  Note: -R suffix = NVDR. Try the base symbol without -R.")
+
+    parts.append(
+        "  Possible reasons: delisted, merged, suspended, or not listed on Yahoo Finance."
+    )
+    return "\n".join(parts)

@@ -72,27 +72,53 @@ def get_profile(
     results = chart.get("result", [])
     meta = results[0].get("meta", {}) if results else {}
 
-    # Also fetch quote summary for additional stats
+    # Fetch richer data from quote summary API (PE, PBV, div yield, analyst targets)
+    from py_thaistock.fundamental.summary import fetch_quote_summary
+
+    summary = fetch_quote_summary(session, yahoo_symbol)
+
+    # Merge: start with chart API, overlay summary (prefer summary for fundamentals)
     result: dict[str, Any] = {
         "symbol": symbol,
         "name": meta.get("shortName") or meta.get("longName"),
         "exchange": meta.get("exchangeName"),
         "currency": meta.get("currency"),
-        "market_cap": meta.get("marketCap"),
-        "trailing_pe": meta.get("trailingPE"),
-        "forward_pe": meta.get("forwardPE"),
+        # Market price data (from chart API — most reliable)
+        "market_cap": summary.get("market_cap") or meta.get("marketCap"),
+        "trailing_pe": summary.get("trailing_pe") or meta.get("trailingPE"),
+        "forward_pe": summary.get("forward_pe") or meta.get("forwardPE"),
+        "peg_ratio": summary.get("peg_ratio"),
         "eps_trailing_twelve_months": meta.get("epsTrailingTwelveMonths"),
         "eps_forward": meta.get("epsForward"),
-        "dividend_yield": meta.get("dividendYield"),
-        "dividend_rate": meta.get("dividendRate"),
-        "beta": meta.get("beta"),
+        "dividend_yield": summary.get("dividend_yield") or meta.get("dividendYield"),
+        "dividend_rate": summary.get("dividend_rate") or meta.get("dividendRate"),
+        "beta": summary.get("beta") or meta.get("beta"),
+        "price_to_book": summary.get("price_to_book") or meta.get("priceToBook"),
+        "price_to_sales": summary.get("price_to_sales"),
+        "book_value": summary.get("book_value") or meta.get("bookValue"),
+        "enterprise_value": summary.get("enterprise_value"),
+        "return_on_equity": summary.get("return_on_equity"),
+        "return_on_assets": summary.get("return_on_assets"),
+        "debt_to_equity": summary.get("debt_to_equity"),
+        "profit_margins": summary.get("profit_margins"),
+        "revenue_growth": summary.get("revenue_growth"),
+        "earnings_growth": summary.get("earnings_growth"),
+        "earnings_quarterly_growth": summary.get("earnings_quarterly_growth"),
+        # Price ranges
         "fifty_two_week_high": meta.get("fiftyTwoWeekHigh"),
         "fifty_two_week_low": meta.get("fiftyTwoWeekLow"),
         "fifty_day_average": meta.get("fiftyDayAverage"),
         "two_hundred_day_average": meta.get("twoHundredDayAverage"),
+        "52_week_change": summary.get("52_week_change"),
+        # Shares
         "shares_outstanding": meta.get("sharesOutstanding"),
-        "book_value": meta.get("bookValue"),
-        "price_to_book": meta.get("priceToBook"),
+        # Analyst targets
+        "analyst_target_mean": summary.get("target_mean_price"),
+        "analyst_target_high": summary.get("target_high_price"),
+        "analyst_target_low": summary.get("target_low_price"),
+        "analyst_recommendation": summary.get("recommendation_key"),
+        "analyst_count": summary.get("number_of_analyst_opinions"),
+        # Current trading
         "regular_market_price": meta.get("regularMarketPrice"),
         "regular_market_previous_close": meta.get("chartPreviousClose"),
         "regular_market_open": meta.get("regularMarketOpen"),
